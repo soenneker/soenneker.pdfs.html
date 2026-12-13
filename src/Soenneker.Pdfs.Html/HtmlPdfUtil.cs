@@ -145,7 +145,8 @@ public sealed class HtmlPdfUtil : IHtmlPdfUtil, IDisposable, IAsyncDisposable
                                      .WaitAsync(renderToken)
                                      .NoSync();
 
-            _logger.LogDebug("Generated a {PdfSize} byte PDF in {ElapsedMilliseconds} ms", bytes.Length, Environment.TickCount64 - startedAt);
+            if (_logger.IsEnabled(LogLevel.Debug))
+                _logger.LogDebug("Generated a {PdfSize} byte PDF in {ElapsedMilliseconds} ms", bytes.Length, Environment.TickCount64 - startedAt);
             return bytes;
         }
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && renderTimeoutSource.IsCancellationRequested)
