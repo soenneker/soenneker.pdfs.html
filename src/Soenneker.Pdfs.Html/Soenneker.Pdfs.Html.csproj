@@ -47,8 +47,8 @@
 
     <ItemGroup>
         <PackageReference Include="Soenneker.Asyncs.Semaphores" Version="11.0.51" />
-        <PackageReference Include="Soenneker.Playwrights.Installation" Version="11.0.308" />
-        <PackageReference Include="Soenneker.Utils.File" Version="11.0.2390" />
+        <PackageReference Include="Soenneker.Playwrights.Installation" Version="11.0.310" />
+        <PackageReference Include="Soenneker.Utils.File" Version="11.0.2392" />
     </ItemGroup>
     <ItemGroup>
     </ItemGroup>
