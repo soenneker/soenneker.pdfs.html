@@ -25,7 +25,6 @@ public sealed class HtmlPdfUtil : IHtmlPdfUtil, IDisposable, IAsyncDisposable
     private readonly HtmlPdfUtilOptions _options;
     private readonly ILogger<HtmlPdfUtil> _logger;
     private readonly IFileUtil _fileUtil;
-    private readonly IMemoryStreamUtil _memoryStreamUtil;
     private readonly IPathUtil _pathUtil;
     private readonly AsyncSemaphore _concurrencyGate;
     private readonly AsyncLock _initializationLock = new();
@@ -41,7 +40,6 @@ public sealed class HtmlPdfUtil : IHtmlPdfUtil, IDisposable, IAsyncDisposable
         _options = options.Value;
         _logger = logger;
         _fileUtil = fileUtil;
-        _memoryStreamUtil = memoryStreamUtil;
         _pathUtil = pathUtil;
 
         if (_options.MaxConcurrency < 1)
@@ -58,7 +56,9 @@ public sealed class HtmlPdfUtil : IHtmlPdfUtil, IDisposable, IAsyncDisposable
     public async ValueTask<Stream> Generate(string html, HtmlPdfOptions? options = null, CancellationToken cancellationToken = default)
     {
         byte[] bytes = await GenerateBytes(html, options, cancellationToken).NoSync();
-        return await _memoryStreamUtil.Get(bytes, cancellationToken).NoSync();
+        cancellationToken.ThrowIfCancellationRequested();
+        // Playwright returns an owned array. The stream can use it directly.
+        return new MemoryStream(bytes);
     }
 
     public async ValueTask GenerateToStream(string html, Stream destination, HtmlPdfOptions? options = null,
@@ -88,12 +88,13 @@ public sealed class HtmlPdfUtil : IHtmlPdfUtil, IDisposable, IAsyncDisposable
             await _fileUtil.Write(temporaryPath, bytes, log: false, cancellationToken).NoSync();
             await _fileUtil.Move(temporaryPath, fullOutputPath, log: false, cancellationToken).NoSync();
         }
-        finally
+        catch
         {
             bool deleted = await _fileUtil.TryDelete(temporaryPath, log: false).NoSync();
 
-            if (!deleted)
+            if (!deleted && _logger.IsEnabled(LogLevel.Warning))
                 _logger.LogWarning("Unable to remove temporary PDF file {TemporaryPath}", temporaryPath);
+            throw;
         }
     }
 
@@ -107,12 +108,11 @@ public sealed class HtmlPdfUtil : IHtmlPdfUtil, IDisposable, IAsyncDisposable
 
         IBrowser browser = await GetBrowser(cancellationToken).NoSync();
 
-        using var renderTimeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-
-        if (_options.RenderTimeout != Timeout.InfiniteTimeSpan)
-            renderTimeoutSource.CancelAfter(_options.RenderTimeout);
-
-        CancellationToken renderToken = renderTimeoutSource.Token;
+        using CancellationTokenSource? renderTimeoutSource = _options.RenderTimeout == Timeout.InfiniteTimeSpan
+            ? null
+            : cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : new CancellationTokenSource();
+        renderTimeoutSource?.CancelAfter(_options.RenderTimeout);
+        CancellationToken renderToken = renderTimeoutSource?.Token ?? cancellationToken;
         long startedAt = Environment.TickCount64;
 
         try
@@ -149,7 +149,7 @@ public sealed class HtmlPdfUtil : IHtmlPdfUtil, IDisposable, IAsyncDisposable
                 _logger.LogDebug("Generated a {PdfSize} byte PDF in {ElapsedMilliseconds} ms", bytes.Length, Environment.TickCount64 - startedAt);
             return bytes;
         }
-        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && renderTimeoutSource.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && renderTimeoutSource?.IsCancellationRequested == true)
         {
             _logger.LogWarning("PDF generation exceeded the configured timeout of {RenderTimeout}", _options.RenderTimeout);
             throw new TimeoutException($"PDF generation exceeded the configured timeout of {_options.RenderTimeout}.", exception);
@@ -184,7 +184,8 @@ public sealed class HtmlPdfUtil : IHtmlPdfUtil, IDisposable, IAsyncDisposable
             await _playwrightInstallationUtil.EnsureInstalled(cancellationToken).NoSync();
             cancellationToken.ThrowIfCancellationRequested();
 
-            _logger.LogInformation("Starting the shared Chromium browser with a maximum PDF concurrency of {MaxConcurrency}", _options.MaxConcurrency);
+            if (_logger.IsEnabled(LogLevel.Information))
+                _logger.LogInformation("Starting the shared Chromium browser with a maximum PDF concurrency of {MaxConcurrency}", _options.MaxConcurrency);
 
             IPlaywright playwright = await AwaitOwnedResource(Playwright.CreateAsync(), cancellationToken, static value =>
             {
