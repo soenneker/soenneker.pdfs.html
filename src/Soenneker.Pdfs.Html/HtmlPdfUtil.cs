@@ -23,6 +23,21 @@ public sealed class HtmlPdfUtil : IHtmlPdfUtil, IDisposable, IAsyncDisposable
 {
     private readonly IPlaywrightInstallationUtil _playwrightInstallationUtil;
     private readonly HtmlPdfUtilOptions _options;
+    private static readonly Action<ILogger, int, long, Exception?> LogGenerated =
+        LoggerMessage.Define<int, long>(LogLevel.Debug, default, "Generated a {PdfSize} byte PDF in {ElapsedMilliseconds} ms");
+
+    private static readonly Action<ILogger, TimeSpan, Exception?> LogTimeout =
+        LoggerMessage.Define<TimeSpan>(LogLevel.Warning, default, "PDF generation exceeded the configured timeout of {RenderTimeout}");
+
+    private static readonly Action<ILogger, long, Exception?> LogFailure =
+        LoggerMessage.Define<long>(LogLevel.Warning, default, "PDF generation failed after {ElapsedMilliseconds} ms");
+
+    private static readonly Action<ILogger, int, Exception?> LogStarting =
+        LoggerMessage.Define<int>(LogLevel.Information, default, "Starting the shared Chromium browser with a maximum PDF concurrency of {MaxConcurrency}");
+
+    private static readonly Action<ILogger, string, Exception?> LogCleanup =
+        LoggerMessage.Define<string>(LogLevel.Warning, default, "Unable to remove temporary PDF file {TemporaryPath}");
+
     private readonly ILogger<HtmlPdfUtil> _logger;
     private readonly IFileUtil _fileUtil;
     private readonly IPathUtil _pathUtil;
@@ -92,8 +107,8 @@ public sealed class HtmlPdfUtil : IHtmlPdfUtil, IDisposable, IAsyncDisposable
         {
             bool deleted = await _fileUtil.TryDelete(temporaryPath, log: false).NoSync();
 
-            if (!deleted && _logger.IsEnabled(LogLevel.Warning))
-                _logger.LogWarning("Unable to remove temporary PDF file {TemporaryPath}", temporaryPath);
+            if (!deleted)
+                LogCleanup(_logger, temporaryPath, null);
             throw;
         }
     }
@@ -145,18 +160,17 @@ public sealed class HtmlPdfUtil : IHtmlPdfUtil, IDisposable, IAsyncDisposable
                                      .WaitAsync(renderToken)
                                      .NoSync();
 
-            if (_logger.IsEnabled(LogLevel.Debug))
-                _logger.LogDebug("Generated a {PdfSize} byte PDF in {ElapsedMilliseconds} ms", bytes.Length, Environment.TickCount64 - startedAt);
+            LogGenerated(_logger, bytes.Length, Environment.TickCount64 - startedAt, null);
             return bytes;
         }
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && renderTimeoutSource?.IsCancellationRequested == true)
         {
-            _logger.LogWarning("PDF generation exceeded the configured timeout of {RenderTimeout}", _options.RenderTimeout);
+            LogTimeout(_logger, _options.RenderTimeout, null);
             throw new TimeoutException($"PDF generation exceeded the configured timeout of {_options.RenderTimeout}.", exception);
         }
         catch (Exception exception)
         {
-            _logger.LogWarning(exception, "PDF generation failed after {ElapsedMilliseconds} ms", Environment.TickCount64 - startedAt);
+            LogFailure(_logger, Environment.TickCount64 - startedAt, exception);
             throw;
         }
     }
@@ -184,8 +198,7 @@ public sealed class HtmlPdfUtil : IHtmlPdfUtil, IDisposable, IAsyncDisposable
             await _playwrightInstallationUtil.EnsureInstalled(cancellationToken).NoSync();
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (_logger.IsEnabled(LogLevel.Information))
-                _logger.LogInformation("Starting the shared Chromium browser with a maximum PDF concurrency of {MaxConcurrency}", _options.MaxConcurrency);
+            LogStarting(_logger, _options.MaxConcurrency, null);
 
             IPlaywright playwright = await AwaitOwnedResource(Playwright.CreateAsync(), cancellationToken, static value =>
             {
